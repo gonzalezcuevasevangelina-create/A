@@ -44,6 +44,17 @@ jobs:
           done
           exit $falta
 
+      - name: Mostrar errores en el resumen
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/errores.json" <<'JSON'
+          {"problemMatcher": [{"owner": "errores-cpp", "pattern": [{
+            "regexp": "^(.+?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error):\\s+(.*)$",
+            "file": 1, "line": 2, "column": 3, "severity": 4, "message": 5
+          }]}]}
+          JSON
+          echo "::add-matcher::$RUNNER_TEMP/errores.json"
+
       - name: Compilar mod
         id: build
         uses: geode-sdk/build-geode-mod@main
@@ -56,3 +67,29 @@ jobs:
         with:
           name: mod
           path: ${{ steps.build.outputs.build-output }}
+
+  errores:
+    name: Ver el error
+    needs: build
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Buscar el error en el registro
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          INTENTO: ${{ github.run_attempt }}
+        run: |
+          id=$(gh api "repos/$REPO/actions/runs/$RUN/attempts/$INTENTO/jobs" --jq '.jobs[] | select(.name=="Android64") | .id')
+          gh api "repos/$REPO/actions/jobs/$id/logs" > log.txt
+          # Quitar la hora y los colores de cada línea
+          sed -E 's/^[^ ]+Z //; s/\x1b\[[0-9;]*m//g' log.txt > limpio.txt
+          grep -E -A4 'error:|CMake Error|ERROR|Error:' limpio.txt | head -n 30 > resumen.txt || true
+          [ -s resumen.txt ] || tail -n 30 limpio.txt > resumen.txt
+          texto=$(head -c 3500 resumen.txt | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=Copia esto::$texto"
+          { echo '### Copia esto'; echo '```'; cat resumen.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
